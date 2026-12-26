@@ -316,7 +316,7 @@ extension SnapshotTest {
         }
 
         sizes.forEach { contentSize in
-            let strategy = Snapshotting<View, UIImage>.image(
+            let strategy = Snapshotting<View, UIImage>.keyWindowAwareImage(
                 drawHierarchyInKeyWindow: drawHierarchyInKeyWindow,
                 layout: layout,
                 traits: .init(traitsFrom: [
@@ -360,7 +360,7 @@ extension SnapshotTest {
     ) {
         colorSchemes.forEach { interfaceStyle in
             contrasts.forEach { contrast in
-                let strategy = Snapshotting<View, UIImage>.image(
+                let strategy = Snapshotting<View, UIImage>.keyWindowAwareImage(
                     drawHierarchyInKeyWindow: drawHierarchyInKeyWindow,
                     layout: layout,
                     traits: .init(traitsFrom: [
@@ -460,5 +460,30 @@ extension SnapshotTest {
             default: (.medium, size.name)
             }
         }
+    }
+}
+
+extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
+    /// In key-window mode, swift-snapshot-testing draws in the host's real window and ignores the safe area of the device config.
+    /// The hosting controller then gets the config safe area as its additional safe area.
+    @MainActor
+    static func keyWindowAwareImage(
+        drawHierarchyInKeyWindow: Bool,
+        layout: SwiftUISnapshotLayout,
+        traits: UITraitCollection
+    ) -> Snapshotting {
+        guard drawHierarchyInKeyWindow, case let .device(config) = layout, config.safeArea != .zero else {
+            return .image(drawHierarchyInKeyWindow: drawHierarchyInKeyWindow, layout: layout, traits: traits)
+        }
+
+        return Snapshotting<UIViewController, UIImage>
+            .image(on: config, drawHierarchyInKeyWindow: true, traits: traits)
+            .pullback { view in
+                MainActor.assumeIsolated {
+                    let controller = UIHostingController(rootView: view)
+                    controller.additionalSafeAreaInsets = config.safeArea
+                    return controller
+                }
+            }
     }
 }

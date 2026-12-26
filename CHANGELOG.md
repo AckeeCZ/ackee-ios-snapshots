@@ -8,6 +8,8 @@
 
 ## Next
 
+- Fix the device safe area in `drawHierarchyInKeyWindow` mode for SwiftUI snapshots
+
 ## 0.6.0
 
 - Add configurable `contrasts` parameter for snapshotting in high contrast (#17, kudos to @leinhauplk)
