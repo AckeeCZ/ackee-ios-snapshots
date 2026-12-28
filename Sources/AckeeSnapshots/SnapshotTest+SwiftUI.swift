@@ -409,7 +409,7 @@ extension SnapshotTest {
             [(.large, "sizeL")]
         }
 
-        let strategy = Snapshotting<FixedDynamicView, UIImage>.image(
+        let strategy = Snapshotting<FixedDynamicView, UIImage>.keyWindowAwareImage(
             drawHierarchyInKeyWindow: drawHierarchyInKeyWindow,
             layout: .sizeThatFits,
             traits: .init(
@@ -466,24 +466,53 @@ extension SnapshotTest {
 extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
     /// In key-window mode, swift-snapshot-testing draws in the host's real window and ignores the safe area of the device config.
     /// The hosting controller then gets the config safe area as its additional safe area.
+    ///
+    /// The key window also draws a fractional view size with a semi-transparent edge,
+    /// so in key-window mode the view size is rounded up to whole points.
     @MainActor
     static func keyWindowAwareImage(
         drawHierarchyInKeyWindow: Bool,
         layout: SwiftUISnapshotLayout,
         traits: UITraitCollection
     ) -> Snapshotting {
-        guard drawHierarchyInKeyWindow, case let .device(config) = layout, config.safeArea != .zero else {
-            return .image(drawHierarchyInKeyWindow: drawHierarchyInKeyWindow, layout: layout, traits: traits)
+        guard drawHierarchyInKeyWindow else {
+            return .image(drawHierarchyInKeyWindow: false, layout: layout, traits: traits)
         }
 
-        return Snapshotting<UIViewController, UIImage>
-            .image(on: config, drawHierarchyInKeyWindow: true, traits: traits)
-            .pullback { view in
-                MainActor.assumeIsolated {
-                    let controller = UIHostingController(rootView: view)
-                    controller.additionalSafeAreaInsets = config.safeArea
-                    return controller
-                }
+        switch layout {
+        case let .device(config):
+            guard config.safeArea != .zero else {
+                return .image(drawHierarchyInKeyWindow: true, layout: layout, traits: traits)
             }
+
+            return Snapshotting<UIViewController, UIImage>
+                .image(on: config, drawHierarchyInKeyWindow: true, traits: traits)
+                .pullback { view in
+                    MainActor.assumeIsolated {
+                        let controller = UIHostingController(rootView: view)
+                        controller.additionalSafeAreaInsets = config.safeArea
+                        return controller
+                    }
+                }
+
+        case let .fixed(width, height):
+            return .image(
+                drawHierarchyInKeyWindow: true,
+                layout: .fixed(width: width.rounded(.up), height: height.rounded(.up)),
+                traits: traits
+            )
+
+        case .sizeThatFits:
+            return Snapshotting<UIViewController, UIImage>
+                .image(drawHierarchyInKeyWindow: true, traits: traits)
+                .pullback { view in
+                    MainActor.assumeIsolated {
+                        let controller = UIHostingController(rootView: view)
+                        let size = controller.sizeThatFits(in: .zero)
+                        controller.view.frame.size = CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
+                        return controller
+                    }
+                }
+        }
     }
 }
