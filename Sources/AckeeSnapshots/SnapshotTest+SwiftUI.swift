@@ -463,12 +463,17 @@ extension SnapshotTest {
     }
 }
 
+/// The key window draws a view that is longer than this, in pixels at the screen scale, as a fully transparent image.
+private let keyWindowMaxPixelLength: CGFloat = 8_192
+
 extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
     /// In key-window mode, swift-snapshot-testing draws in the host's real window and ignores the safe area of the device config.
     /// The hosting controller then gets the config safe area as its additional safe area.
     ///
     /// The key window also draws a fractional view size with a semi-transparent edge,
     /// so in key-window mode the view size is rounded up to whole points.
+    ///
+    /// A view that is too long for the key window is drawn with `render(in:)`, as without key-window mode.
     @MainActor
     static func keyWindowAwareImage(
         drawHierarchyInKeyWindow: Bool,
@@ -481,6 +486,10 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
 
         switch layout {
         case let .device(config):
+            guard fitsKeyWindow(config.size ?? .zero) else {
+                return .image(drawHierarchyInKeyWindow: false, layout: layout, traits: traits)
+            }
+
             guard config.safeArea != .zero else {
                 return .image(drawHierarchyInKeyWindow: true, layout: layout, traits: traits)
             }
@@ -496,23 +505,41 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
                 }
 
         case let .fixed(width, height):
+            let size = roundedUp(CGSize(width: width, height: height))
+
             return .image(
-                drawHierarchyInKeyWindow: true,
-                layout: .fixed(width: width.rounded(.up), height: height.rounded(.up)),
+                drawHierarchyInKeyWindow: fitsKeyWindow(size),
+                layout: .fixed(width: size.width, height: size.height),
                 traits: traits
             )
 
         case .sizeThatFits:
-            return Snapshotting<UIViewController, UIImage>
-                .image(drawHierarchyInKeyWindow: true, traits: traits)
-                .pullback { view in
-                    MainActor.assumeIsolated {
-                        let controller = UIHostingController(rootView: view)
-                        let size = controller.sizeThatFits(in: .zero)
-                        controller.view.frame.size = CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
-                        return controller
-                    }
+            let keyWindowImage = Snapshotting<UIViewController, UIImage>.image(drawHierarchyInKeyWindow: true, traits: traits)
+            let renderedImage = Snapshotting<UIViewController, UIImage>.image(drawHierarchyInKeyWindow: false, traits: traits)
+
+            return Snapshotting(pathExtension: keyWindowImage.pathExtension, diffing: keyWindowImage.diffing) { view in
+                let (controller, fits) = MainActor.assumeIsolated {
+                    let controller = UIHostingController(rootView: view)
+                    let size = roundedUp(controller.sizeThatFits(in: .zero))
+                    controller.view.frame.size = size
+                    return (controller, fitsKeyWindow(size))
                 }
+
+                return fits ? keyWindowImage.snapshot(controller) : renderedImage.snapshot(controller)
+            }
         }
+    }
+
+    @MainActor
+    private static func fitsKeyWindow(_ size: CGSize) -> Bool {
+        let screenScale = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.screen.scale }
+            .max() ?? 1
+
+        return max(size.width, size.height) * screenScale <= keyWindowMaxPixelLength
+    }
+
+    private static func roundedUp(_ size: CGSize) -> CGSize {
+        CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
     }
 }

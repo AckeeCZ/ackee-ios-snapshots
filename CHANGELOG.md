@@ -8,6 +8,7 @@
 
 ## Next
 
+- Draw views longer than 8192 px at the screen scale with `render(in:)` in `drawHierarchyInKeyWindow` mode, because the key window draws them fully transparent
 - Round the view size up to whole points in `drawHierarchyInKeyWindow` mode for SwiftUI snapshots, so no edge pixel is semi-transparent
 - Fix the device safe area in `drawHierarchyInKeyWindow` mode for SwiftUI snapshots
 
