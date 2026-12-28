@@ -485,13 +485,15 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
         }
 
         switch layout {
-        case let .device(config):
+        case var .device(config):
+            config.size = config.size.map(roundedUp)
+
             guard fitsKeyWindow(config.size ?? .zero) else {
-                return .image(drawHierarchyInKeyWindow: false, layout: layout, traits: traits)
+                return .image(drawHierarchyInKeyWindow: false, layout: .device(config: config), traits: traits)
             }
 
             guard config.safeArea != .zero else {
-                return .image(drawHierarchyInKeyWindow: true, layout: layout, traits: traits)
+                return .image(drawHierarchyInKeyWindow: true, layout: .device(config: config), traits: traits)
             }
 
             return Snapshotting<UIViewController, UIImage>
