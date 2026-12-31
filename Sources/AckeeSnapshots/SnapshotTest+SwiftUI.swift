@@ -465,12 +465,16 @@ extension SnapshotTest {
 
 extension SnapshotTest {
     /// A host app made for snapshot tests sets this Info.plist key to `true`,
-    /// so that `render(in:)` snapshots get the layout of a test without a host app.
+    /// so that snapshots draw in a window of its scene, see ``Snapshotting/keyWindowAwareImage(drawHierarchyInKeyWindow:layout:traits:)``.
     public static let hostSceneInfoKey = "AckeeSnapshotsRendersInHostScene"
 }
 
 /// The key window draws a view that is longer than this, in pixels at the screen scale, as a fully transparent image.
 private let keyWindowMaxPixelLength: CGFloat = 8_192
+
+/// Liquid Glass changes its image once, approximately half a second after the view goes into a window.
+/// After that, the image stays the same.
+private let glassSettleTime: TimeInterval = 0.75
 
 extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
     /// In key-window mode, swift-snapshot-testing draws in the host's real window and ignores the safe area of the device config.
@@ -481,23 +485,23 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
     ///
     /// A view that is too long for the key window is drawn with `render(in:)`, as without key-window mode.
     ///
-    /// Without key-window mode, a host app that sets ``SnapshotTest/hostSceneInfoKey`` in its Info.plist
-    /// gets the view drawn in a window of its scene, see ``sceneWindowImage(scene:layout:traits:)``.
+    /// A host app that sets ``SnapshotTest/hostSceneInfoKey`` in its Info.plist
+    /// gets the view drawn in a window of its scene, see ``sceneWindowImage(scene:layout:traits:drawsHierarchy:)``.
     @MainActor
     static func keyWindowAwareImage(
         drawHierarchyInKeyWindow: Bool,
         layout: SwiftUISnapshotLayout,
         traits: UITraitCollection
     ) -> Snapshotting {
-        guard drawHierarchyInKeyWindow else {
-            guard
-                Bundle.main.object(forInfoDictionaryKey: SnapshotTest.hostSceneInfoKey) as? Bool == true,
-                let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
-            else {
-                return .image(drawHierarchyInKeyWindow: false, layout: layout, traits: traits)
-            }
+        if
+            Bundle.main.object(forInfoDictionaryKey: SnapshotTest.hostSceneInfoKey) as? Bool == true,
+            let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
+        {
+            return sceneWindowImage(scene: scene, layout: layout, traits: traits, drawsHierarchy: drawHierarchyInKeyWindow)
+        }
 
-            return sceneWindowImage(scene: scene, layout: layout, traits: traits)
+        guard drawHierarchyInKeyWindow else {
+            return .image(drawHierarchyInKeyWindow: false, layout: layout, traits: traits)
         }
 
         switch layout {
@@ -554,11 +558,15 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
     /// A window of the host scene with a zero safe area keeps the layout of a test without a host app,
     /// and the hosting controller gets the safe area of the device config.
     /// The host app must hide the status bar, because a visible status bar adds to the safe area.
+    ///
+    /// With `drawsHierarchy`, the window draws the view after Liquid Glass gets its final image.
+    /// The size is rounded up to whole points, and a view that is too long is drawn with `render(in:)`.
     @MainActor
     private static func sceneWindowImage(
         scene: UIWindowScene,
         layout: SwiftUISnapshotLayout,
-        traits: UITraitCollection
+        traits: UITraitCollection,
+        drawsHierarchy: Bool
     ) -> Snapshotting {
         let config: ViewImageConfig = switch layout {
         case let .device(config): config
@@ -568,39 +576,63 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
 
         return SimplySnapshotting.image(scale: traits.displayScale).asyncPullback { view in
             Async { callback in
-                let image = MainActor.assumeIsolated {
+                MainActor.assumeIsolated {
                     let controller = UIHostingController(rootView: view)
-                    let size = config.size ?? controller.sizeThatFits(in: .zero)
-                    return renderedImage(
-                        of: controller,
-                        in: scene,
-                        size: size,
+                    let fittingSize = config.size ?? controller.sizeThatFits(in: .zero)
+                    let drawsHierarchy = drawsHierarchy && fitsKeyWindow(roundedUp(fittingSize))
+                    let window = SceneSnapshotWindow(
+                        scene: scene,
+                        controller: controller,
+                        size: drawsHierarchy ? roundedUp(fittingSize) : fittingSize,
                         safeArea: config.safeArea,
-                        traits: UITraitCollection(traitsFrom: [config.traits, traits]),
-                        rendererTraits: traits
+                        traits: UITraitCollection(traitsFrom: [config.traits, traits])
                     )
+
+                    guard drawsHierarchy else {
+                        callback(window.image(rendererTraits: traits, drawsHierarchy: false))
+                        return
+                    }
+
+                    // The test waits for the snapshot inside a main queue job, so only the run loop can fire the wait.
+                    nonisolated(unsafe) let callback = callback
+                    Timer.scheduledTimer(withTimeInterval: glassSettleTime, repeats: false) { _ in
+                        MainActor.assumeIsolated {
+                            callback(window.image(rendererTraits: traits, drawsHierarchy: true))
+                        }
+                    }
                 }
-                callback(image)
             }
         }
     }
 
-    /// Lays the controller out as swift-snapshot-testing does for `render(in:)`,
-    /// but in a window of the host scene.
     @MainActor
-    private static func renderedImage(
-        of controller: UIViewController,
-        in scene: UIWindowScene,
-        size: CGSize,
-        safeArea: UIEdgeInsets,
-        traits: UITraitCollection,
-        rendererTraits: UITraitCollection
-    ) -> UIImage {
-        let window = ZeroSafeAreaWindow(windowScene: scene)
+    private static func fitsKeyWindow(_ size: CGSize) -> Bool {
+        let screenScale = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.screen.scale }
+            .max() ?? 1
+
+        return max(size.width, size.height) * screenScale <= keyWindowMaxPixelLength
+    }
+
+    private static func roundedUp(_ size: CGSize) -> CGSize {
+        CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
+    }
+}
+
+/// Lays the controller out as swift-snapshot-testing does for its snapshots,
+/// but in a window of the host scene.
+@MainActor
+private final class SceneSnapshotWindow {
+    private let window: ZeroSafeAreaWindow
+    private let rootController = UIViewController()
+    private let controller: UIViewController
+
+    init(scene: UIWindowScene, controller: UIViewController, size: CGSize, safeArea: UIEdgeInsets, traits: UITraitCollection) {
+        self.controller = controller
+        window = ZeroSafeAreaWindow(windowScene: scene)
         window.frame = CGRect(origin: .zero, size: size)
         window.isHidden = false
 
-        let rootController = UIViewController()
         rootController.view.backgroundColor = .clear
         rootController.view.frame = window.frame
         rootController.preferredContentSize = window.frame.size
@@ -620,9 +652,17 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
         rootController.view.layoutIfNeeded()
         controller.view.setNeedsLayout()
         controller.view.layoutIfNeeded()
+    }
 
-        let image = UIGraphicsImageRenderer(bounds: controller.view.bounds, format: .init(for: rendererTraits)).image { context in
-            controller.view.layer.render(in: context.cgContext)
+    /// Draws the controller and removes it from the window.
+    func image(rendererTraits: UITraitCollection, drawsHierarchy: Bool) -> UIImage {
+        let view = controller.view!
+        let image = UIGraphicsImageRenderer(bounds: view.bounds, format: .init(for: rendererTraits)).image { context in
+            if drawsHierarchy {
+                view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+            } else {
+                view.layer.render(in: context.cgContext)
+            }
         }
 
         rootController.beginAppearanceTransition(false, animated: false)
@@ -635,19 +675,6 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
         window.isHidden = true
 
         return image
-    }
-
-    @MainActor
-    private static func fitsKeyWindow(_ size: CGSize) -> Bool {
-        let screenScale = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.screen.scale }
-            .max() ?? 1
-
-        return max(size.width, size.height) * screenScale <= keyWindowMaxPixelLength
-    }
-
-    private static func roundedUp(_ size: CGSize) -> CGSize {
-        CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
     }
 }
 
