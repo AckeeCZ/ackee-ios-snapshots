@@ -463,6 +463,12 @@ extension SnapshotTest {
     }
 }
 
+extension SnapshotTest {
+    /// A host app made for snapshot tests sets this Info.plist key to `true`,
+    /// so that `render(in:)` snapshots get the layout of a test without a host app.
+    public static let hostSceneInfoKey = "AckeeSnapshotsRendersInHostScene"
+}
+
 /// The key window draws a view that is longer than this, in pixels at the screen scale, as a fully transparent image.
 private let keyWindowMaxPixelLength: CGFloat = 8_192
 
@@ -474,6 +480,9 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
     /// so in key-window mode the view size is rounded up to whole points.
     ///
     /// A view that is too long for the key window is drawn with `render(in:)`, as without key-window mode.
+    ///
+    /// Without key-window mode, a host app that sets ``SnapshotTest/hostSceneInfoKey`` in its Info.plist
+    /// gets the view drawn in a window of its scene, see ``sceneWindowImage(scene:layout:traits:)``.
     @MainActor
     static func keyWindowAwareImage(
         drawHierarchyInKeyWindow: Bool,
@@ -481,7 +490,14 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
         traits: UITraitCollection
     ) -> Snapshotting {
         guard drawHierarchyInKeyWindow else {
-            return .image(drawHierarchyInKeyWindow: false, layout: layout, traits: traits)
+            guard
+                Bundle.main.object(forInfoDictionaryKey: SnapshotTest.hostSceneInfoKey) as? Bool == true,
+                let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
+            else {
+                return .image(drawHierarchyInKeyWindow: false, layout: layout, traits: traits)
+            }
+
+            return sceneWindowImage(scene: scene, layout: layout, traits: traits)
         }
 
         switch layout {
@@ -532,6 +548,95 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
         }
     }
 
+    /// In a host app, swift-snapshot-testing draws with `render(in:)` in a window without a window scene.
+    /// UIKit lays out such a window differently from a test without a host app:
+    /// for example, a navigation bar gets a large title.
+    /// A window of the host scene with a zero safe area keeps the layout of a test without a host app,
+    /// and the hosting controller gets the safe area of the device config.
+    /// The host app must hide the status bar, because a visible status bar adds to the safe area.
+    @MainActor
+    private static func sceneWindowImage(
+        scene: UIWindowScene,
+        layout: SwiftUISnapshotLayout,
+        traits: UITraitCollection
+    ) -> Snapshotting {
+        let config: ViewImageConfig = switch layout {
+        case let .device(config): config
+        case let .fixed(width, height): .init(safeArea: .zero, size: CGSize(width: width, height: height), traits: traits)
+        case .sizeThatFits: .init(safeArea: .zero, size: nil, traits: traits)
+        }
+
+        return SimplySnapshotting.image(scale: traits.displayScale).asyncPullback { view in
+            Async { callback in
+                let image = MainActor.assumeIsolated {
+                    let controller = UIHostingController(rootView: view)
+                    let size = config.size ?? controller.sizeThatFits(in: .zero)
+                    return renderedImage(
+                        of: controller,
+                        in: scene,
+                        size: size,
+                        safeArea: config.safeArea,
+                        traits: UITraitCollection(traitsFrom: [config.traits, traits]),
+                        rendererTraits: traits
+                    )
+                }
+                callback(image)
+            }
+        }
+    }
+
+    /// Lays the controller out as swift-snapshot-testing does for `render(in:)`,
+    /// but in a window of the host scene.
+    @MainActor
+    private static func renderedImage(
+        of controller: UIViewController,
+        in scene: UIWindowScene,
+        size: CGSize,
+        safeArea: UIEdgeInsets,
+        traits: UITraitCollection,
+        rendererTraits: UITraitCollection
+    ) -> UIImage {
+        let window = ZeroSafeAreaWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: size)
+        window.isHidden = false
+
+        let rootController = UIViewController()
+        rootController.view.backgroundColor = .clear
+        rootController.view.frame = window.frame
+        rootController.preferredContentSize = window.frame.size
+
+        controller.additionalSafeAreaInsets = safeArea
+        controller.view.frame = rootController.view.frame
+        controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        rootController.view.addSubview(controller.view)
+        rootController.addChild(controller)
+        rootController.setOverrideTraitCollection(traits, forChild: controller)
+        controller.didMove(toParent: rootController)
+
+        window.rootViewController = rootController
+        rootController.beginAppearanceTransition(true, animated: false)
+        rootController.endAppearanceTransition()
+        rootController.view.setNeedsLayout()
+        rootController.view.layoutIfNeeded()
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+
+        let image = UIGraphicsImageRenderer(bounds: controller.view.bounds, format: .init(for: rendererTraits)).image { context in
+            controller.view.layer.render(in: context.cgContext)
+        }
+
+        rootController.beginAppearanceTransition(false, animated: false)
+        controller.willMove(toParent: nil)
+        controller.view.removeFromSuperview()
+        controller.removeFromParent()
+        controller.didMove(toParent: nil)
+        rootController.endAppearanceTransition()
+        window.rootViewController = nil
+        window.isHidden = true
+
+        return image
+    }
+
     @MainActor
     private static func fitsKeyWindow(_ size: CGSize) -> Bool {
         let screenScale = UIApplication.shared.connectedScenes
@@ -543,5 +648,12 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
 
     private static func roundedUp(_ size: CGSize) -> CGSize {
         CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
+    }
+}
+
+/// The device config gives the safe area to the hosting controller, so the window must not add its own.
+private final class ZeroSafeAreaWindow: UIWindow {
+    override var safeAreaInsets: UIEdgeInsets {
+        .zero
     }
 }

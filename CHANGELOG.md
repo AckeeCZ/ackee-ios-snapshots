@@ -8,6 +8,7 @@
 
 ## Next
 
+- Draw `render(in:)` SwiftUI snapshots in a window of the host scene when the host app sets `AckeeSnapshotsRendersInHostScene` in its Info.plist, because a window without a scene gets a different layout, for example a large navigation title
 - Round the device size up to whole points in `drawHierarchyInKeyWindow` mode for SwiftUI snapshots, for example for long devices with a fractional height
 - Draw views longer than 8192 px at the screen scale with `render(in:)` in `drawHierarchyInKeyWindow` mode, because the key window draws them fully transparent
 - Round the view size up to whole points in `drawHierarchyInKeyWindow` mode for SwiftUI snapshots, so no edge pixel is semi-transparent
