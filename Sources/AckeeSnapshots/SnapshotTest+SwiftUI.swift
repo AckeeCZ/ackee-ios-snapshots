@@ -683,7 +683,7 @@ private final class SceneSnapshotWindow {
     /// The window draws its hierarchy in the extended range, which gives a 16-bit Display P3 image.
     /// swift-snapshot-testing compares `perceptualPrecision` correctly only for standard-range images.
     func image(rendererTraits: UITraitCollection, drawsHierarchy: Bool) -> UIImage {
-        let view = controller.view!
+        let view: UIView = controller.view
         let format = UIGraphicsImageRendererFormat(for: rendererTraits)
         if drawsHierarchy {
             format.preferredRange = .standard
