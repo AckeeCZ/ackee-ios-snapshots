@@ -317,6 +317,7 @@ extension SnapshotTest {
 
         sizes.forEach { contentSize in
             let strategy = Snapshotting<View, UIImage>.keyWindowAwareImage(
+                perceptualPrecision: perceptualPrecision,
                 drawHierarchyInKeyWindow: drawHierarchyInKeyWindow,
                 layout: layout,
                 traits: .init(traitsFrom: [
@@ -361,6 +362,7 @@ extension SnapshotTest {
         colorSchemes.forEach { interfaceStyle in
             contrasts.forEach { contrast in
                 let strategy = Snapshotting<View, UIImage>.keyWindowAwareImage(
+                perceptualPrecision: perceptualPrecision,
                     drawHierarchyInKeyWindow: drawHierarchyInKeyWindow,
                     layout: layout,
                     traits: .init(traitsFrom: [
@@ -410,6 +412,7 @@ extension SnapshotTest {
         }
 
         let strategy = Snapshotting<FixedDynamicView, UIImage>.keyWindowAwareImage(
+            perceptualPrecision: perceptualPrecision,
             drawHierarchyInKeyWindow: drawHierarchyInKeyWindow,
             layout: .sizeThatFits,
             traits: .init(
@@ -465,7 +468,7 @@ extension SnapshotTest {
 
 extension SnapshotTest {
     /// A host app made for snapshot tests sets this Info.plist key to `true`,
-    /// so that snapshots draw in a window of its scene, see ``Snapshotting/keyWindowAwareImage(drawHierarchyInKeyWindow:layout:traits:)``.
+    /// so that snapshots draw in a window of its scene, see ``Snapshotting/keyWindowAwareImage(perceptualPrecision:drawHierarchyInKeyWindow:layout:traits:)``.
     public static let hostSceneInfoKey = "AckeeSnapshotsRendersInHostScene"
 }
 
@@ -477,6 +480,27 @@ private let keyWindowMaxPixelLength: CGFloat = 8_192
 private let glassSettleTime: TimeInterval = 0.75
 
 extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
+    /// Compares the images with `perceptualPrecision` when it is less than 1.
+    @MainActor
+    static func keyWindowAwareImage(
+        perceptualPrecision: Float,
+        drawHierarchyInKeyWindow: Bool,
+        layout: SwiftUISnapshotLayout,
+        traits: UITraitCollection
+    ) -> Snapshotting {
+        let strategy = keyWindowAwareImage(drawHierarchyInKeyWindow: drawHierarchyInKeyWindow, layout: layout, traits: traits)
+
+        guard perceptualPrecision < 1 else {
+            return strategy
+        }
+
+        return Snapshotting(
+            pathExtension: strategy.pathExtension,
+            diffing: .image(perceptualPrecision: perceptualPrecision, scale: traits.displayScale),
+            asyncSnapshot: strategy.snapshot
+        )
+    }
+
     /// In key-window mode, swift-snapshot-testing draws in the host's real window and ignores the safe area of the device config.
     /// The hosting controller then gets the config safe area as its additional safe area.
     ///
@@ -488,7 +512,7 @@ extension Snapshotting where Value: SwiftUI.View, Format == UIImage {
     /// A host app that sets ``SnapshotTest/hostSceneInfoKey`` in its Info.plist
     /// gets the view drawn in a window of its scene, see ``sceneWindowImage(scene:layout:traits:drawsHierarchy:)``.
     @MainActor
-    static func keyWindowAwareImage(
+    private static func keyWindowAwareImage(
         drawHierarchyInKeyWindow: Bool,
         layout: SwiftUISnapshotLayout,
         traits: UITraitCollection
@@ -655,9 +679,17 @@ private final class SceneSnapshotWindow {
     }
 
     /// Draws the controller and removes it from the window.
+    ///
+    /// The window draws its hierarchy in the extended range, which gives a 16-bit Display P3 image.
+    /// swift-snapshot-testing compares `perceptualPrecision` correctly only for standard-range images.
     func image(rendererTraits: UITraitCollection, drawsHierarchy: Bool) -> UIImage {
         let view = controller.view!
-        let image = UIGraphicsImageRenderer(bounds: view.bounds, format: .init(for: rendererTraits)).image { context in
+        let format = UIGraphicsImageRendererFormat(for: rendererTraits)
+        if drawsHierarchy {
+            format.preferredRange = .standard
+        }
+
+        let image = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { context in
             if drawsHierarchy {
                 view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
             } else {

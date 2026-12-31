@@ -41,6 +41,7 @@ public struct SnapshotTest {
     let contentSizes: any Collection<SnapshotContentSize>
     let colorSchemes: any Collection<SnapshotColorScheme>
     let contrasts: any Collection<SnapshotContrast>
+    let perceptualPrecision: Float
 
     // MARK: - Initializers
 
@@ -51,6 +52,8 @@ public struct SnapshotTest {
     ///   - contentSizes: Default content sizes
     ///   - colorSchemes: Default color schemes
     ///   - contrasts: Default accessibility contrasts. Defaults to `[.normal]` to preserve existing snapshot names
+    ///   - perceptualPrecision: How much a pixel color must match the reference color, see swift-snapshot-testing `perceptualPrecision`.
+    ///     Applies to image snapshots of SwiftUI views. All pixels must still match.
     public init(
         devices: [SnapshotDevice],
         record: Bool,
@@ -58,7 +61,8 @@ public struct SnapshotTest {
         contentSizes: any Collection<SnapshotContentSize>,
         colorSchemes: any Collection<SnapshotColorScheme>,
         contrasts: any Collection<SnapshotContrast> = [.normal],
-        drawHierarchyInKeyWindow: Bool = false
+        drawHierarchyInKeyWindow: Bool = false,
+        perceptualPrecision: Float = 1
     ) {
         self.devices = devices
         self.record = record
@@ -67,6 +71,7 @@ public struct SnapshotTest {
         self.contentSizes = contentSizes
         self.colorSchemes = colorSchemes
         self.contrasts = contrasts
+        self.perceptualPrecision = perceptualPrecision
 
         // Register the test observer to clean counter between test cases
         CleanCounterBetweenTestCases.registerIfNeeded()

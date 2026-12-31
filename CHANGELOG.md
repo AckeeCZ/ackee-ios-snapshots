@@ -8,6 +8,8 @@
 
 ## Next
 
+- Add `perceptualPrecision` to `SnapshotTest`, so a configuration can accept small color differences in SwiftUI image snapshots while all pixels must still match
+- Draw host-scene key-window snapshots in the standard color range, because swift-snapshot-testing compares `perceptualPrecision` correctly only for 8-bit sRGB images
 - In a host app that sets `AckeeSnapshotsRendersInHostScene`, draw `drawHierarchyInKeyWindow` SwiftUI snapshots in a window of the host scene 0.75 s after the view goes into the window, because Liquid Glass changes its image approximately half a second after that
 - Draw `render(in:)` SwiftUI snapshots in a window of the host scene when the host app sets `AckeeSnapshotsRendersInHostScene` in its Info.plist, because a window without a scene gets a different layout, for example a large navigation title
 - Round the device size up to whole points in `drawHierarchyInKeyWindow` mode for SwiftUI snapshots, for example for long devices with a fractional height
